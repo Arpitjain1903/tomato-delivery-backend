@@ -27,6 +27,7 @@ from app.orders.service import (
 )
 from app.riders.location import get_rider_location, register_location_update_hook
 from app.riders.router import router as riders_router
+from app.support.router import router as support_router
 from app.tracking.events import (
     build_tracking_payload,
     cache_order_tracking_meta,
@@ -147,6 +148,7 @@ def create_app() -> FastAPI:
     app.include_router(dispatch_router)
     app.include_router(tracking_router)
     app.include_router(payments_router)
+    app.include_router(support_router)
 
     @app.get("/", tags=["system"])
     async def root() -> dict[str, str]:
