@@ -12,15 +12,24 @@ from app.core.config import settings
 from app.core.db import check_db_health, dispose_db
 from app.core.errors import register_exception_handlers
 from app.core.redis import check_redis_health, close_redis, init_redis
+from app.dispatch.queue import enqueue_order_for_dispatch
+from app.dispatch.router import router as dispatch_router
+from app.dispatch.service import release_order_capacity
+from app.dispatch.sweeper import dispatch_sweeper_loop
+from app.dispatch.worker import dispatch_worker_loop
 from app.eval.router import router as eval_router
 from app.orders.router import router as orders_router
+from app.orders.service import register_order_ready_hook, register_order_release_hook
 from app.riders.router import router as riders_router
 
 logger = logging.getLogger(__name__)
 
-# Phase 5 registers the queue-driven dispatch worker and 1s sweeper coroutines here.
+# In-process queue-driven dispatch worker and 1s sweeper tasks (gated by RUN_WORKER).
 WorkerFactory = Callable[[], Coroutine[Any, Any, None]]
-WORKER_FACTORIES: list[WorkerFactory] = []
+WORKER_FACTORIES: list[WorkerFactory] = [dispatch_worker_loop, dispatch_sweeper_loop]
+
+register_order_ready_hook(enqueue_order_for_dispatch)
+register_order_release_hook(release_order_capacity)
 
 
 async def start_background_workers(app: FastAPI) -> list[asyncio.Task[Any]]:
@@ -89,6 +98,7 @@ def create_app() -> FastAPI:
     app.include_router(eval_router)
     app.include_router(orders_router)
     app.include_router(riders_router)
+    app.include_router(dispatch_router)
 
     @app.get("/", tags=["system"])
     async def root() -> dict[str, str]:

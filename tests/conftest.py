@@ -24,8 +24,15 @@ def _require_test_urls() -> tuple[str, str]:
 @pytest.fixture
 async def test_engine():
     db_url, _ = _require_test_urls()
-    # NullPool prevents cross-loop connection reuse errors in pytest-asyncio.
-    engine = create_async_engine(db_url, poolclass=NullPool, pool_pre_ping=True)
+    # Function-scoped pool: reuses TLS connections to hosted Postgres within a test
+    # while disposing cleanly at teardown to prevent cross-loop reuse errors.
+    engine = create_async_engine(
+        db_url,
+        pool_size=15,
+        max_overflow=10,
+        pool_pre_ping=True,
+        connect_args={"timeout": 15, "command_timeout": 15},
+    )
     try:
         yield engine
     finally:
