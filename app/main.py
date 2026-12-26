@@ -7,10 +7,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.db import check_db_health, dispose_db
 from app.core.errors import register_exception_handlers
 from app.core.redis import check_redis_health, close_redis, init_redis
+from app.eval.router import router as eval_router
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +82,9 @@ def create_app() -> FastAPI:
     )
 
     register_exception_handlers(app)
+
+    app.include_router(auth_router)
+    app.include_router(eval_router)
 
     @app.get("/", tags=["system"])
     async def root() -> dict[str, str]:
