@@ -3,12 +3,14 @@ databases:
     databaseName: tomato
     user: tomato
     plan: free
+    region: singapore
 
 services:
   # Managed Redis/Valkey-compatible store for GEO locations, dispatch queue, and SSE pub/sub
   - type: keyvalue
     name: tomato-redis
     plan: free
+    region: singapore
     maxmemoryPolicy: noeviction
     ipAllowList: [] # Internal private network access only
 
@@ -17,6 +19,7 @@ services:
     name: tomato-api
     runtime: python
     plan: free
+    region: singapore
     buildCommand: pip install -r requirements.txt
     startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /health
