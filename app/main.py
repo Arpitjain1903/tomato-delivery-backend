@@ -19,6 +19,7 @@ from app.dispatch.sweeper import dispatch_sweeper_loop
 from app.dispatch.worker import dispatch_worker_loop
 from app.eval.router import router as eval_router
 from app.orders.router import router as orders_router
+from app.payments.router import router as payments_router
 from app.orders.service import (
     register_order_ready_hook,
     register_order_release_hook,
@@ -145,6 +146,7 @@ def create_app() -> FastAPI:
     app.include_router(riders_router)
     app.include_router(dispatch_router)
     app.include_router(tracking_router)
+    app.include_router(payments_router)
 
     @app.get("/", tags=["system"])
     async def root() -> dict[str, str]:

@@ -11,6 +11,7 @@ from app.core.db import Base
 from app.auth import models as auth_models  # noqa: F401
 from app.orders import models as order_models  # noqa: F401
 from app.dispatch import models as dispatch_models  # noqa: F401
+from app.payments import models as payment_models  # noqa: F401
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.async_database_url)
