@@ -44,10 +44,9 @@ WorkerFactory = Callable[[], Coroutine[Any, Any, None]]
 WORKER_FACTORIES: list[WorkerFactory] = [dispatch_worker_loop, dispatch_sweeper_loop]
 
 
-async def _on_order_assigned(order, rest_lat: float, rest_lng: float) -> None:
+async def _on_order_assigned(redis, order, rest_lat: float, rest_lng: float) -> None:
     import json
 
-    redis = init_redis()
     await cache_order_tracking_meta(
         redis=redis,
         order_id=order.id,

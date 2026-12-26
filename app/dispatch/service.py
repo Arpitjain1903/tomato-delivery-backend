@@ -18,7 +18,7 @@ from app.riders.location import find_nearby_online_riders
 logger = logging.getLogger(__name__)
 
 # Optional post-commit hook fired when a rider accepts an offer (used by Phase 6 tracking).
-OrderAssignedHook = Callable[[Order, float, float], Awaitable[None]]
+OrderAssignedHook = Callable[[Redis, Order, float, float], Awaitable[None]]
 _order_assigned_hooks: list[OrderAssignedHook] = []
 
 
@@ -194,6 +194,7 @@ async def accept_offer(
     db: AsyncSession,
     rider_id: str,
     offer_id: str,
+    redis: Redis | None = None,
 ) -> dict[str, str]:
     """Accept an offer atomically with strict lock order: order -> offer -> rider."""
     # Unlocked lookup just to discover order_id so we always lock order first.
@@ -282,9 +283,9 @@ async def accept_offer(
         rider_load,
         rider_capacity,
     )
-    if rest_row is not None and _order_assigned_hooks:
+    if redis is not None and rest_row is not None and _order_assigned_hooks:
         for hook in _order_assigned_hooks:
-            await hook(order, rest_row[0], rest_row[1])
+            await hook(redis, order, rest_row[0], rest_row[1])
     return {"offer_id": offer_id, "order_id": order_id, "status": "ACCEPTED"}
 
 
