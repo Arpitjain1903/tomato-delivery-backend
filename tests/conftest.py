@@ -11,6 +11,7 @@ from app.core.config import settings
 from app.core.db import get_db
 from app.core.redis import get_redis
 from app.main import create_app
+from app.tracking.router import get_session_factory
 
 
 def _require_test_urls() -> tuple[str, str]:
@@ -89,6 +90,7 @@ async def app_with_db(test_session_factory, test_redis, clean_db):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_redis] = override_get_redis
+    app.dependency_overrides[get_session_factory] = lambda: test_session_factory
     yield app
     app.dependency_overrides.clear()
 

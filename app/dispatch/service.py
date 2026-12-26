@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from uuid import uuid4
 
@@ -15,6 +16,15 @@ from app.orders.models import Order, OrderStatus
 from app.riders.location import find_nearby_online_riders
 
 logger = logging.getLogger(__name__)
+
+# Optional post-commit hook fired when a rider accepts an offer (used by Phase 6 tracking).
+OrderAssignedHook = Callable[[Order, float, float], Awaitable[None]]
+_order_assigned_hooks: list[OrderAssignedHook] = []
+
+
+def register_order_assigned_hook(hook: OrderAssignedHook) -> None:
+    if hook not in _order_assigned_hooks:
+        _order_assigned_hooks.append(hook)
 
 
 async def _db_clock_now(db: AsyncSession) -> datetime:
@@ -257,6 +267,11 @@ async def accept_offer(
     offer.status = OfferStatus.ACCEPTED.value
     offer.responded_at = db_now
     order.rider_id = rider_id
+    rest_row = (
+        await db.execute(select(Restaurant.lat, Restaurant.lng).where(Restaurant.id == order.restaurant_id))
+    ).first()
+    rider_load = rider.load
+    rider_capacity = rider.capacity
     await db.commit()
 
     logger.info(
@@ -264,9 +279,12 @@ async def accept_offer(
         order_id,
         offer_id,
         rider_id,
-        rider.load,
-        rider.capacity,
+        rider_load,
+        rider_capacity,
     )
+    if rest_row is not None and _order_assigned_hooks:
+        for hook in _order_assigned_hooks:
+            await hook(order, rest_row[0], rest_row[1])
     return {"offer_id": offer_id, "order_id": order_id, "status": "ACCEPTED"}
 
 
