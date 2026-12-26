@@ -14,6 +14,7 @@ from app.core.errors import register_exception_handlers
 from app.core.redis import check_redis_health, close_redis, init_redis
 from app.eval.router import router as eval_router
 from app.orders.router import router as orders_router
+from app.riders.router import router as riders_router
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,7 @@ def create_app() -> FastAPI:
     app.include_router(auth_router)
     app.include_router(eval_router)
     app.include_router(orders_router)
+    app.include_router(riders_router)
 
     @app.get("/", tags=["system"])
     async def root() -> dict[str, str]:
