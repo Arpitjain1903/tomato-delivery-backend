@@ -1,5 +1,7 @@
+import asyncio
+import logging
 from contextlib import asynccontextmanager
-from typing import AsyncGenerator
+from typing import AsyncGenerator, Callable, Coroutine, Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -10,13 +12,46 @@ from app.core.db import check_db_health, dispose_db
 from app.core.errors import register_exception_handlers
 from app.core.redis import check_redis_health, close_redis, init_redis
 
+logger = logging.getLogger(__name__)
+
+# Phase 5 registers the queue-driven dispatch worker and 1s sweeper coroutines here.
+WorkerFactory = Callable[[], Coroutine[Any, Any, None]]
+WORKER_FACTORIES: list[WorkerFactory] = []
+
+
+async def start_background_workers(app: FastAPI) -> list[asyncio.Task[Any]]:
+    """Start registered asyncio background workers when RUN_WORKER=true."""
+    tasks: list[asyncio.Task[Any]] = []
+    if not settings.run_worker:
+        logger.info("RUN_WORKER=false; skipping in-process dispatch worker and sweeper")
+        app.state.background_tasks = tasks
+        return tasks
+
+    for factory in WORKER_FACTORIES:
+        task = asyncio.create_task(factory(), name=getattr(factory, "__name__", "worker"))
+        tasks.append(task)
+
+    logger.info("RUN_WORKER=true; started %d background worker task(s)", len(tasks))
+    app.state.background_tasks = tasks
+    return tasks
+
+
+async def stop_background_workers(tasks: list[asyncio.Task[Any]]) -> None:
+    """Cancel and await background worker tasks cleanly on shutdown."""
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
 
 @asynccontextmanager
-async def lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     init_redis()
+    tasks = await start_background_workers(app)
     try:
         yield
     finally:
+        await stop_background_workers(tasks)
         await close_redis()
         await dispose_db()
 

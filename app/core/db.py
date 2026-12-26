@@ -24,12 +24,12 @@ def _build_engine(database_url: str) -> AsyncEngine:
     }
     # Connection pool sizing applies to pooled backends like PostgreSQL.
     if not database_url.startswith("sqlite"):
-        kwargs["pool_size"] = 20
-        kwargs["max_overflow"] = 30
+        kwargs["pool_size"] = settings.db_pool_size
+        kwargs["max_overflow"] = settings.db_max_overflow
     return create_async_engine(database_url, **kwargs)
 
 
-engine: AsyncEngine = _build_engine(settings.database_url)
+engine: AsyncEngine = _build_engine(settings.async_database_url)
 
 AsyncSessionLocal = async_sessionmaker(
     bind=engine,

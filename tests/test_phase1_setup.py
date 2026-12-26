@@ -3,9 +3,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from app.core.config import Settings
+from app.core.config import Settings, normalize_async_database_url
 from app.core.errors import ConflictError
-from app.main import create_app
+from app.main import create_app, start_background_workers, stop_background_workers
 
 
 @pytest.fixture
@@ -125,11 +125,61 @@ async def test_error_format_internal_error_hides_details(client):
 
 def test_settings_env_override(monkeypatch):
     monkeypatch.setenv("EVAL_ENABLED", "true")
+    monkeypatch.setenv("RUN_WORKER", "false")
     monkeypatch.setenv("PAYMENT_WEBHOOK_SECRET", "whsec_custom_test")
     monkeypatch.setenv("DISPATCH_RADIUS_KM", "8.5")
+    monkeypatch.setenv("TEST_DATABASE_URL", "postgres://u:p@host:5432/tomato_test?sslmode=require")
     cfg = Settings(_env_file=None)
     assert cfg.eval_enabled is True
+    assert cfg.run_worker is False
     assert cfg.payment_webhook_secret == "whsec_custom_test"
     assert cfg.dispatch_radius_km == 8.5
     assert cfg.rider_offline_after_seconds == 60
     assert cfg.dispatch_offer_ttl_seconds == 30
+    assert cfg.async_test_database_url == "postgresql+asyncpg://u:p@host:5432/tomato_test?ssl=require"
+
+
+def test_normalize_async_database_url():
+    assert (
+        normalize_async_database_url("postgres://user:pass@dpg-123.render.com/tomato")
+        == "postgresql+asyncpg://user:pass@dpg-123.render.com/tomato"
+    )
+    assert (
+        normalize_async_database_url(
+            "postgresql://user:pass@ep-cool.neon.tech/tomato?sslmode=require&channel_binding=require"
+        )
+        == "postgresql+asyncpg://user:pass@ep-cool.neon.tech/tomato?ssl=require"
+    )
+    assert (
+        normalize_async_database_url("postgresql+asyncpg://u:p@localhost:5432/tomato")
+        == "postgresql+asyncpg://u:p@localhost:5432/tomato"
+    )
+
+
+async def test_run_worker_toggle(app, monkeypatch):
+    import asyncio
+    from app import main as app_main
+
+    started = False
+
+    async def dummy_worker():
+        nonlocal started
+        started = True
+        await asyncio.sleep(10)
+
+    monkeypatch.setattr(app_main, "WORKER_FACTORIES", [dummy_worker])
+
+    # Disabled: nothing starts
+    monkeypatch.setattr(app_main.settings, "run_worker", False)
+    tasks = await start_background_workers(app)
+    assert tasks == []
+    assert started is False
+
+    # Enabled: task starts and cancels cleanly on shutdown
+    monkeypatch.setattr(app_main.settings, "run_worker", True)
+    tasks = await start_background_workers(app)
+    assert len(tasks) == 1
+    await asyncio.sleep(0.05)
+    assert started is True
+    await stop_background_workers(tasks)
+    assert tasks[0].cancelled() or tasks[0].done()

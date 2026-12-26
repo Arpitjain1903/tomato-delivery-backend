@@ -1,6 +1,39 @@
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def normalize_async_database_url(url: str) -> str:
+    """Normalize hosted Postgres URLs (Render, Neon, Supabase) for SQLAlchemy asyncpg.
+
+    - Converts postgres:// or postgresql:// to postgresql+asyncpg://
+    - Maps sslmode=... to ssl=... (asyncpg rejects sslmode query param)
+    - Drops libpq-only parameters like channel_binding that asyncpg does not accept
+    """
+    if not url:
+        return url
+
+    if url.startswith("postgres://"):
+        url = "postgresql+asyncpg://" + url[len("postgres://") :]
+    elif url.startswith("postgresql://"):
+        url = "postgresql+asyncpg://" + url[len("postgresql://") :]
+
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+
+    params: list[tuple[str, str]] = []
+    for key, value in parse_qsl(parts.query, keep_blank_values=True):
+        if key == "sslmode":
+            params.append(("ssl", value))
+        elif key == "channel_binding":
+            continue
+        else:
+            params.append((key, value))
+
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment))
 
 
 class Settings(BaseSettings):
@@ -20,9 +53,18 @@ class Settings(BaseSettings):
     debug: bool = False
     cors_origins: str = "*"
 
-    # Database & Redis
+    # Database & Redis (hosted URLs from .env locally or Render env vars in prod)
     database_url: str = "postgresql+asyncpg://tomato:tomato@localhost:5432/tomato"
     redis_url: str = "redis://localhost:6379/0"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+
+    # Separate database/redis strictly for automated tests (never production)
+    test_database_url: str = ""
+    test_redis_url: str = ""
+
+    # In-process background dispatch worker & sweeper (started in FastAPI lifespan)
+    run_worker: bool = True
 
     # Auth / JWT
     jwt_secret: str = "change-me-in-production-use-a-long-random-secret"
@@ -49,6 +91,14 @@ class Settings(BaseSettings):
     # AI Support
     llm_model: str = "gemini-2.0-flash"
     llm_api_key: str = Field(default="")
+
+    @property
+    def async_database_url(self) -> str:
+        return normalize_async_database_url(self.database_url)
+
+    @property
+    def async_test_database_url(self) -> str:
+        return normalize_async_database_url(self.test_database_url)
 
     @property
     def cors_origin_list(self) -> list[str]:
