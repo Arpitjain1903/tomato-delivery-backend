@@ -13,6 +13,7 @@ from app.auth.models import Restaurant, Rider
 from app.core.config import settings
 from app.core.errors import ConflictError, ForbiddenError, NotFoundError
 from app.dispatch.models import Offer, OfferStatus
+from app.dispatch.queue import set_order_cooldown
 from app.orders.models import Order, OrderStatus
 from app.riders.location import find_nearby_online_riders
 
@@ -100,6 +101,7 @@ async def create_offer_for_order(
     )
     if not nearby:
         logger.info("dispatch.no_riders order_id=%s", order_id)
+        await set_order_cooldown(redis, order_id, settings.dispatch_retry_cooldown_seconds)
         return None
 
     nearby_ids = [rid for rid, _ in nearby]
@@ -115,6 +117,7 @@ async def create_offer_for_order(
     )
     if not available_ids:
         logger.info("dispatch.all_riders_busy order_id=%s checked=%d", order_id, len(nearby_ids))
+        await set_order_cooldown(redis, order_id, settings.dispatch_retry_cooldown_seconds)
         return None
 
     available_nearby = [(rid, dist) for rid, dist in nearby if rid in available_ids]
@@ -189,6 +192,7 @@ async def create_offer_for_order(
             return None
 
     logger.info("dispatch.all_riders_busy order_id=%s tried=%d", order_id, len(candidates))
+    await set_order_cooldown(redis, order_id, settings.dispatch_retry_cooldown_seconds)
     return None
 
 

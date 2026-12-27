@@ -71,7 +71,11 @@ async def _on_order_assigned(redis, order, rest_lat: float, rest_lng: float) -> 
     await redis.publish(track_channel(order.id), json.dumps(payload, separators=(",", ":")))
 
 
-register_order_ready_hook(enqueue_order_for_dispatch)
+async def _on_order_ready_priority(redis, order_id: str) -> None:
+    await enqueue_order_for_dispatch(redis, order_id, priority=True)
+
+
+register_order_ready_hook(_on_order_ready_priority)
 register_order_release_hook(release_order_capacity)
 register_order_status_hook(publish_order_status_event)
 register_location_update_hook(publish_rider_location_event)

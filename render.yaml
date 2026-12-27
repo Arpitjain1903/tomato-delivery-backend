@@ -44,11 +44,13 @@ services:
       - key: RUN_WORKER
         value: "true"
       - key: DISPATCH_WORKER_CONCURRENCY
-        value: "8"
+        value: "4"
+      - key: DISPATCH_RETRY_COOLDOWN_SECONDS
+        value: "10"
       - key: DB_POOL_SIZE
-        value: "15"
+        value: "8"
       - key: DB_MAX_OVERFLOW
-        value: "15"
+        value: "7"
       - key: EVAL_ENABLED
         value: "true"
       - key: PAYMENT_WEBHOOK_SECRET

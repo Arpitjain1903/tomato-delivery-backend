@@ -9,22 +9,53 @@ DISPATCH_QUEUE_KEY = "dispatch:queue"
 DISPATCH_QUEUED_KEY = "dispatch:queued"
 
 
-async def enqueue_order_for_dispatch(redis: Redis, order_id: str) -> bool:
+def cooldown_key(order_id: str) -> str:
+    return f"dispatch:cooldown:{order_id}"
+
+
+async def set_order_cooldown(redis: Redis, order_id: str, seconds: int) -> None:
+    """Temporarily pause re-queuing an order when no riders are available/free."""
+    if seconds > 0:
+        await redis.set(cooldown_key(order_id), "1", ex=seconds)
+
+
+async def filter_not_in_cooldown(redis: Redis, order_ids: Sequence[str]) -> list[str]:
+    """Filter out order IDs currently in retry cooldown using ONE Redis MGET call."""
+    if not order_ids:
+        return []
+    keys = [cooldown_key(oid) for oid in order_ids]
+    values = await redis.mget(keys)
+    return [oid for oid, val in zip(order_ids, values) if val is None]
+
+
+async def enqueue_order_for_dispatch(
+    redis: Redis,
+    order_id: str,
+    priority: bool = False,
+) -> bool:
     """Push an order ID to the Redis dispatch queue at most once while queued.
 
-    Uses companion set `dispatch:queued` so the 1s sweeper never floods the queue
-    with thousands of duplicate entries for the same waiting READY order.
+    Uses `dispatch:queued` for deduplication.
+    `priority=True` pushes to the right end (front for BRPOP) so fresh READY orders
+    and newly-expired retries are never starved behind old stuck orders.
     Always called AFTER DB commit.
     """
     added = await redis.sadd(DISPATCH_QUEUED_KEY, order_id)
     if added:
-        await redis.lpush(DISPATCH_QUEUE_KEY, order_id)
-        logger.info("dispatch.queued order_id=%s", order_id)
+        if priority:
+            await redis.rpush(DISPATCH_QUEUE_KEY, order_id)
+        else:
+            await redis.lpush(DISPATCH_QUEUE_KEY, order_id)
+        logger.info("dispatch.queued order_id=%s priority=%s", order_id, priority)
         return True
     return False
 
 
-async def enqueue_orders_batch(redis: Redis, order_ids: Sequence[str]) -> int:
+async def enqueue_orders_batch(
+    redis: Redis,
+    order_ids: Sequence[str],
+    priority: bool = False,
+) -> int:
     """Batch-enqueue multiple order IDs with Redis deduplication (2 round trips total)."""
     if not order_ids:
         return 0
@@ -37,8 +68,11 @@ async def enqueue_orders_batch(redis: Redis, order_ids: Sequence[str]) -> int:
 
     new_ids = [oid for oid, added in zip(unique_ids, results) if added]
     if new_ids:
-        await redis.lpush(DISPATCH_QUEUE_KEY, *new_ids)
-        logger.info("dispatch.queued_batch count=%d", len(new_ids))
+        if priority:
+            await redis.rpush(DISPATCH_QUEUE_KEY, *new_ids)
+        else:
+            await redis.lpush(DISPATCH_QUEUE_KEY, *new_ids)
+        logger.info("dispatch.queued_batch count=%d priority=%s", len(new_ids), priority)
     return len(new_ids)
 
 
