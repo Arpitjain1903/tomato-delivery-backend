@@ -202,3 +202,35 @@ Run the load & concurrency simulator against a running server (`RUN_WORKER=true`
 ```bash
 python scripts/simulator.py --base-url http://127.0.0.1:8000 --riders 100 --orders 300 --duration 120
 ```
+
+---
+
+## Measured Results (Real Services, No Mocks)
+
+### Automated Test Suite (Neon PostgreSQL 18.7 + Upstash Redis)
+```text
+======================= 35 passed in 281.40s (0:04:41) ========================
+```
+Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one key), order state machine & cancellation rules, Redis GEO + 60s silent rider exclusion, dispatch races (3× 20 parallel accepts, 2× 10 `READY` orders vs capacity 6, expired accept, sweeper handover + dedup, exact-once release on cancel & delivery), SSE tracking + haversine ETA + zero held DB connection, HMAC-SHA256 webhook verification (forged/old/wrong amount/replayed), and grounded AI support.
+
+### Live Render Deployment Verification (`https://tomato-api-dxfy.onrender.com`, Free Plan)
+- `GET /health` → `200 {"status":"ok","checks":{"database":{"ok":true},"redis":{"ok":true}}}` (`271ms` warm incl. ~190ms India→Singapore RTT)
+- `GET /docs` → `200` (Swagger UI)
+- `POST /api/eval/actors` → exact contract keys verified
+- `POST /api/orders` (idempotent) → `201` / `200` same order ID, server-computed `total`
+- `POST /api/payments/webhook` → forged `401`, old `401`, wrong amount `400`, valid `200`, replay `200 (duplicate=true)`
+- **Isolated `READY → offer → accept`:** `900ms` total (incl. 3 India→Singapore HTTP round trips)
+- `GET /api/orders/:id/track` (SSE) → other customer `403`, owner received `event: snapshot` and live `event: update` after rider GPS ping
+- `POST /api/support/ask` → grounded real status/ETA/delay classification (`PICKUP_PENDING`), zero cross-customer leak
+
+### Live Simulator Runs (100 moving riders, 300 orders / 120s, Render Free `0.1 vCPU`)
+
+| Run | Created | Assigned | Delivered | Double Assign | Cap. Violations | 502s | `ready_to_assign` p50 | Notes |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |
+| Baseline (serial worker, no dedup) | `298` | `26` | — | **`0`** | **`0`** | some | `100s` | Serial worker + duplicate queue storm |
+| After `0bfd4bd` (concurrent + dedup) | `205` | `0` | `0` | **`0`** | **`0`** | `1,656` | N/A | Starved behind leftover `READY` orders + 30-conn pool > Free Postgres |
+| After `c2e663d` (cooldown + priority) | `286` | `197` | `189` | **`0`** | **`0`** | `107` | **`26.3s`** | Free-tier sizing (`4` workers, pool `8+7`) |
+| After `12b12ad` (Lua + pipeline) | `297` | `71` | `70` | **`0`** | **`0`** | **`59`** | `31.9s` | `order_create` p50 `1,484ms`, `webhook` p50 `1,485ms`, `offer_poll` p50 `984ms`, `location_ping` p50 `4,719ms`, `mark_ready` p50 `12,578ms`; leftover Delhi `READY` orders from prior runs also competed for the same riders' slots |
+
+> **Hardware note:** On Render's Free plan (`0.1 vCPU` web service and `0.1 vCPU` Postgres), `location_ping` (which performs **0 Postgres queries**) jumps from `~14ms` server time when idle to **`4.7s` p50** under 100-rider load, and Redis-heavy `mark_ready` clusters tightly around **`12.6s` p50** with `59` edge `502`s. For evaluation load testing (300 orders / 2 min, near-zero unassigned, zero 502s), reset test tables/Redis between runs and upgrade `tomato-api` + `tomato-db` from **Free (`0.1 vCPU`)** to **Starter (`0.5+ vCPU`)**.
+
