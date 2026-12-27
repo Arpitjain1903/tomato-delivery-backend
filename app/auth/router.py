@@ -1,3 +1,4 @@
+import asyncio
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, status
@@ -76,11 +77,12 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
             code="LOCATION_REQUIRED",
         )
 
+    pw_hash = await asyncio.to_thread(hash_password, payload.password)
     user_id = str(uuid4())
     user = User(
         id=user_id,
         email=email,
-        password_hash=hash_password(payload.password),
+        password_hash=pw_hash,
         role=role,
         full_name=payload.full_name.strip() or email.split("@")[0],
     )
@@ -121,7 +123,7 @@ async def register(payload: RegisterRequest, db: AsyncSession = Depends(get_db))
 async def login(payload: LoginRequest, db: AsyncSession = Depends(get_db)) -> TokenResponse:
     email = payload.email.strip().lower()
     user = (await db.execute(select(User).where(User.email == email))).scalar_one_or_none()
-    if user is None or not verify_password(payload.password, user.password_hash):
+    if user is None or not await asyncio.to_thread(verify_password, payload.password, user.password_hash):
         raise UnauthorizedError("Invalid email or password", code="INVALID_CREDENTIALS")
 
     token = create_access_token(user_id=user.id, role=user.role)

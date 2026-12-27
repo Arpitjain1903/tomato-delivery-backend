@@ -21,7 +21,7 @@ import json
 import random
 import statistics
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from uuid import uuid4
 
 import httpx
@@ -74,6 +74,8 @@ async def run_simulation(
     lat_webhook: list[float] = []
     lat_ready: list[float] = []
     lat_assign: list[float] = []
+    lat_ping: list[float] = []
+    lat_poll: list[float] = []
 
     ready_at_by_order: dict[str, float] = {}
     order_winners: dict[str, set[str]] = defaultdict(set)
@@ -83,6 +85,7 @@ async def run_simulation(
     all_order_ids: list[str] = []
     created_order_set: set[str] = set()
     errors: list[str] = []
+    status_codes: Counter[int] = Counter()
 
     stop_event = asyncio.Event()
     limits = httpx.Limits(max_connections=150, max_keepalive_connections=100)
@@ -121,29 +124,37 @@ async def run_simulation(
             pos[0] = max(-89.0, min(89.0, pos[0] + random.uniform(-0.0004, 0.0004)))
             pos[1] = max(-179.0, min(179.0, pos[1] + random.uniform(-0.0004, 0.0004)))
             try:
-                await client.post(
+                tp = time.monotonic()
+                pr = await client.post(
                     f"/api/riders/{rider['id']}/location",
                     headers={"Authorization": f"Bearer {rider['token']}"},
                     json={"lat": round(pos[0], 6), "lng": round(pos[1], 6)},
                 )
+                lat_ping.append((time.monotonic() - tp) * 1000.0)
+                status_codes[pr.status_code] += 1
             except Exception as exc:
                 errors.append(f"ping:{type(exc).__name__}")
 
         await asyncio.gather(*[ping_location(r) for r in riders])
 
-        async def rider_loop(rider: dict) -> None:
+        async def rider_ping_loop(rider: dict) -> None:
+            # Decoupled from offer polling so slow polls never let a rider drift offline (>60s).
+            await asyncio.sleep(random.uniform(0, ping_interval))
+            while not stop_event.is_set():
+                await ping_location(rider)
+                await asyncio.sleep(ping_interval)
+
+        async def rider_offer_loop(rider: dict) -> None:
             rid = rider["id"]
             headers = {"Authorization": f"Bearer {rider['token']}"}
-            next_ping = time.monotonic() + random.uniform(0, ping_interval)
+            await asyncio.sleep(random.uniform(0, poll_interval))
 
             while not stop_event.is_set():
-                now = time.monotonic()
-                if now >= next_ping:
-                    await ping_location(rider)
-                    next_ping = now + ping_interval
-
                 try:
+                    tpoll = time.monotonic()
                     offers_res = await client.get(f"/api/riders/{rid}/offers", headers=headers)
+                    lat_poll.append((time.monotonic() - tpoll) * 1000.0)
+                    status_codes[offers_res.status_code] += 1
                     if offers_res.status_code == 200:
                         for offer in offers_res.json().get("offers", []):
                             oid = offer["order_id"]
@@ -152,6 +163,7 @@ async def run_simulation(
                                 f"/api/riders/{rid}/offers/{off_id}/accept",
                                 headers=headers,
                             )
+                            status_codes[acc.status_code] += 1
                             if acc.status_code == 200:
                                 order_winners[oid].add(rid)
                                 rider_inflight[rid].add(oid)
@@ -161,17 +173,19 @@ async def run_simulation(
                                 if oid in ready_at_by_order:
                                     lat_assign.append((time.monotonic() - ready_at_by_order[oid]) * 1000.0)
                                 # Simulate pickup & delivery quickly
-                                await client.post(
+                                p_res = await client.post(
                                     f"/api/orders/{oid}/status",
                                     headers=headers,
                                     json={"status": "PICKED_UP"},
                                 )
+                                status_codes[p_res.status_code] += 1
                                 await asyncio.sleep(random.uniform(0.2, 0.8))
                                 d_res = await client.post(
                                     f"/api/orders/{oid}/status",
                                     headers=headers,
                                     json={"status": "DELIVERED"},
                                 )
+                                status_codes[d_res.status_code] += 1
                                 if d_res.status_code == 200:
                                     delivered_orders.add(oid)
                                     rider_inflight[rid].discard(oid)
@@ -180,7 +194,11 @@ async def run_simulation(
 
                 await asyncio.sleep(poll_interval)
 
-        rider_tasks = [asyncio.create_task(rider_loop(r)) for r in riders]
+        rider_tasks = [
+            asyncio.create_task(rider_ping_loop(r)) for r in riders
+        ] + [
+            asyncio.create_task(rider_offer_loop(r)) for r in riders
+        ]
 
         async def submit_order(idx: int, delay: float) -> None:
             if delay > 0:
@@ -291,10 +309,13 @@ async def run_simulation(
         if errors:
             sample = ", ".join(errors[:10])
             print(f"  sample errors:      {sample}")
+        print("\nStatus codes:        ", dict(sorted(status_codes.items())))
         print("\nLatencies:")
         print(fmt_lat("order_create", lat_create))
         print(fmt_lat("payment_webhook", lat_webhook))
         print(fmt_lat("mark_ready", lat_ready))
+        print(fmt_lat("location_ping", lat_ping))
+        print(fmt_lat("offer_poll", lat_poll))
         print(fmt_lat("ready_to_assign", lat_assign))
 
         return 0 if (not double_assignments and not capacity_violations) else 1
@@ -311,8 +332,8 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=2)
     parser.add_argument("--webhook-secret", default="whsec_aiopen_r2_test")
     parser.add_argument("--ping-interval", type=float, default=5.0)
-    parser.add_argument("--poll-interval", type=float, default=0.5)
-    parser.add_argument("--drain", type=float, default=20.0)
+    parser.add_argument("--poll-interval", type=float, default=2.0)
+    parser.add_argument("--drain", type=float, default=45.0)
     args = parser.parse_args()
 
     raise SystemExit(

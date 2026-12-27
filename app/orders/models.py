@@ -20,6 +20,7 @@ class OrderStatus(str, enum.Enum):
 
 class Order(Base):
     __tablename__ = "orders"
+    __mapper_args__ = {"eager_defaults": True}
     __table_args__ = (
         UniqueConstraint("customer_id", "idempotency_key", name="uq_orders_customer_idempotency"),
     )

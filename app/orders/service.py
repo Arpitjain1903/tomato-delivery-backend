@@ -168,7 +168,6 @@ async def create_order(
             )
         return serialize_order(existing), False
 
-    await db.refresh(order)
     return serialize_order(order), True
 
 
@@ -212,6 +211,7 @@ async def update_order_status(
 
     db_now = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
     order.status = target_status.value
+    order.updated_at = db_now
     if target_status == OrderStatus.ACCEPTED:
         order.accepted_at = db_now
     elif target_status == OrderStatus.READY:
@@ -229,7 +229,6 @@ async def update_order_status(
             await hook(db, order)
 
     await db.commit()
-    await db.refresh(order)
 
     # Post-commit side effects: NEVER dispatch inside the HTTP request.
     if target_status == OrderStatus.READY:

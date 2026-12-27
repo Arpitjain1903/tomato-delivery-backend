@@ -3,8 +3,8 @@ from pydantic import BaseModel
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.auth.models import User, UserRole
-from app.auth.security import require_roles
+from app.auth.models import UserRole
+from app.auth.security import AuthActor, require_actor_roles
 from app.core.db import get_db
 from app.core.errors import ForbiddenError
 from app.core.redis import get_redis
@@ -31,7 +31,7 @@ class AcceptOfferResponse(BaseModel):
 @router.get("/{rider_id}/offers", response_model=RiderOffersResponse)
 async def get_rider_offers(
     rider_id: str,
-    user: User = Depends(require_roles(UserRole.RIDER, UserRole.ADMIN)),
+    user: AuthActor = Depends(require_actor_roles(UserRole.RIDER, UserRole.ADMIN)),
     db: AsyncSession = Depends(get_db),
 ) -> RiderOffersResponse:
     if user.role == UserRole.RIDER.value and user.id != rider_id:
@@ -45,7 +45,7 @@ async def get_rider_offers(
 async def post_accept_offer(
     rider_id: str,
     offer_id: str,
-    rider: User = Depends(require_roles(UserRole.RIDER)),
+    rider: AuthActor = Depends(require_actor_roles(UserRole.RIDER)),
     db: AsyncSession = Depends(get_db),
     redis: Redis = Depends(get_redis),
 ) -> AcceptOfferResponse:

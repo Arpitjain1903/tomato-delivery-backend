@@ -1,3 +1,4 @@
+import asyncio
 import random
 from uuid import uuid4
 
@@ -65,8 +66,8 @@ async def create_eval_actors(
         raise NotFoundError("Eval endpoint is disabled", code="NOT_FOUND")
 
     batch = uuid4().hex[:8]
-    # Pre-hash one password per batch so creating 100+ eval actors stays fast.
-    default_pw_hash = hash_password(f"eval-{batch}")
+    # Pre-hash one password per batch off the event loop so creating 100+ actors stays fast.
+    default_pw_hash = await asyncio.to_thread(hash_password, f"eval-{batch}")
 
     riders_out: list[EvalRiderOut] = []
     restaurants_out: list[EvalSimpleActorOut] = []

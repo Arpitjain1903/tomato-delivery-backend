@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from app.auth.models import Restaurant, Rider
 from app.core.config import settings
 from app.dispatch.models import Offer, OfferStatus
-from app.dispatch.queue import DISPATCH_QUEUE_KEY
+from app.dispatch.queue import DISPATCH_QUEUED_KEY, DISPATCH_QUEUE_KEY
 from app.dispatch.service import accept_offer, create_offer_for_order
 from app.dispatch.sweeper import sweep_once
 from app.dispatch.worker import process_one_dispatch_item
@@ -22,7 +22,7 @@ def _auth(token: str) -> dict[str, str]:
 
 
 async def _cleanup_redis(redis) -> None:
-    await redis.delete(RIDERS_GEO_KEY, RIDERS_LAST_SEEN_KEY, DISPATCH_QUEUE_KEY)
+    await redis.delete(RIDERS_GEO_KEY, RIDERS_LAST_SEEN_KEY, DISPATCH_QUEUE_KEY, DISPATCH_QUEUED_KEY)
 
 
 async def _setup_scenario(
@@ -366,6 +366,11 @@ async def test_timed_out_offer_sweeps_and_moves_to_next_rider(
     await db_session.commit()
     summary2 = await sweep_once(test_session_factory, test_redis)
     assert summary2["expired"] == 1
+    assert await test_redis.llen(DISPATCH_QUEUE_KEY) == 1
+
+    # Running sweeper again MUST NOT duplicate the already-queued READY order ID
+    summary3 = await sweep_once(test_session_factory, test_redis)
+    assert summary3["requeued"] == 0
     assert await test_redis.llen(DISPATCH_QUEUE_KEY) == 1
 
     await _cleanup_redis(test_redis)

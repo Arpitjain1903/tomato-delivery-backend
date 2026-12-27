@@ -9,8 +9,8 @@ from app.core.config import settings
 from app.core.db import AsyncSessionLocal
 from app.core.redis import get_redis
 from app.dispatch.models import Offer, OfferStatus
-from app.dispatch.queue import enqueue_order_for_dispatch
-from app.dispatch.service import expire_one_offer
+from app.dispatch.queue import enqueue_orders_batch
+from app.dispatch.service import expire_offers_batch
 from app.orders.models import Order, OrderStatus
 from app.riders.location import cleanup_offline_riders
 
@@ -20,35 +20,26 @@ logger = logging.getLogger(__name__)
 async def sweep_once(
     session_factory: async_sessionmaker[AsyncSession],
     redis: Redis,
+    batch_size: int | None = None,
 ) -> dict[str, int]:
-    """Run one sweeper pass:
-    1. Expire timed-out PENDING offers, release capacity once, and re-queue the order.
+    """Run one batched sweeper pass:
+    1. Batch-expire timed-out PENDING offers in one transaction (strict lock order),
+       release rider capacity once, and enqueue affected orders without duplicates.
     2. Clean up offline riders (>60s silent) from Redis GEO & last_seen.
-    3. Re-queue READY orders with no rider and no live offer (crash/lost-msg/retry recovery).
+    3. Re-queue READY orders with no rider and no live offer using Redis deduplication
+       (covers crashes, lost queue messages, and temporary no-rider states without flooding).
     """
+    limit = batch_size if batch_size is not None else settings.dispatch_sweeper_batch_size
     expired_count = 0
     requeued_count = 0
-    requeued_ids: set[str] = set()
+    requeue_ids: list[str] = []
 
-    # 1. Expire timed-out offers
+    # 1. Batch-expire timed-out offers (single DB transaction per batch)
     async with session_factory() as db:
-        expired_rows = (
-            await db.execute(
-                select(Offer.id, Offer.order_id).where(
-                    Offer.status == OfferStatus.PENDING.value,
-                    Offer.expires_at <= text("clock_timestamp()"),
-                )
-            )
-        ).all()
+        expired_count, expired_requeue_ids = await expire_offers_batch(db, limit=limit)
 
-    for offer_id, order_id in expired_rows:
-        async with session_factory() as db:
-            should_requeue = await expire_one_offer(db, offer_id=offer_id, order_id=order_id)
-        if should_requeue:
-            expired_count += 1
-            await enqueue_order_for_dispatch(redis, order_id)
-            requeued_ids.add(order_id)
-            requeued_count += 1
+    if expired_requeue_ids:
+        requeue_ids.extend(expired_requeue_ids)
 
     # 2. Clean up offline riders from Redis
     offline_cleaned = await cleanup_offline_riders(
@@ -56,7 +47,7 @@ async def sweep_once(
         offline_after_seconds=settings.rider_offline_after_seconds,
     )
 
-    # 3. Re-queue READY orders that have no assigned rider and no live offer
+    # 3. Find stuck READY orders (no rider, no live offer) and batch-enqueue with dedup
     live_offer_exists = exists(
         select(1).where(
             and_(
@@ -68,18 +59,21 @@ async def sweep_once(
     async with session_factory() as db:
         stuck_order_ids = (
             await db.execute(
-                select(Order.id).where(
+                select(Order.id)
+                .where(
                     Order.status == OrderStatus.READY.value,
                     Order.rider_id.is_(None),
                     ~live_offer_exists,
                 )
+                .limit(limit * 5)
             )
         ).scalars().all()
 
-    for order_id in stuck_order_ids:
-        if order_id not in requeued_ids:
-            await enqueue_order_for_dispatch(redis, order_id)
-            requeued_count += 1
+    if stuck_order_ids:
+        requeue_ids.extend(stuck_order_ids)
+
+    if requeue_ids:
+        requeued_count = await enqueue_orders_batch(redis, requeue_ids)
 
     return {
         "expired": expired_count,

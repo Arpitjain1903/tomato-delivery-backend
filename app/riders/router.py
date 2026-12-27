@@ -1,8 +1,8 @@
 from fastapi import APIRouter, Depends
 from redis.asyncio import Redis
 
-from app.auth.models import User, UserRole
-from app.auth.security import require_roles
+from app.auth.models import UserRole
+from app.auth.security import AuthActor, require_actor_roles
 from app.core.errors import ForbiddenError
 from app.core.redis import get_redis
 from app.riders.location import update_rider_location
@@ -15,7 +15,7 @@ router = APIRouter(prefix="/api/riders", tags=["riders"])
 async def post_rider_location(
     rider_id: str,
     payload: RiderLocationUpdate,
-    rider: User = Depends(require_roles(UserRole.RIDER)),
+    rider: AuthActor = Depends(require_actor_roles(UserRole.RIDER)),
     redis: Redis = Depends(get_redis),
 ) -> RiderLocationResponse:
     if rider.id != rider_id:

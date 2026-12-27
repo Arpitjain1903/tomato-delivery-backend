@@ -108,10 +108,8 @@ async def find_nearby_online_riders(
         return []
 
     rider_ids = [item[0] for item in hits]
-    async with redis.pipeline(transaction=False) as pipe:
-        for rid in rider_ids:
-            pipe.zscore(RIDERS_LAST_SEEN_KEY, rid)
-        scores = await pipe.execute()
+    # Single ZMSCORE call instead of N pipelined ZSCORE commands.
+    scores = await redis.zmscore(RIDERS_LAST_SEEN_KEY, rider_ids)
 
     online: list[tuple[str, float]] = []
     for (rid, dist), last_seen in zip(hits, scores):

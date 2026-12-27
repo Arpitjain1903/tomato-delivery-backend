@@ -84,6 +84,8 @@ class Settings(BaseSettings):
     dispatch_offer_ttl_seconds: int = 30
     dispatch_sweeper_interval_seconds: float = 1.0
     dispatch_stuck_ready_seconds: int = 10
+    dispatch_worker_concurrency: int = 8
+    dispatch_sweeper_batch_size: int = 100
 
     # Tracking / ETA
     avg_speed_kmh: float = 25.0

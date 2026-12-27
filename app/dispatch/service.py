@@ -1,10 +1,11 @@
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from datetime import datetime
 from uuid import uuid4
 
 from redis.asyncio import Redis
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,7 +102,23 @@ async def create_offer_for_order(
         logger.info("dispatch.no_riders order_id=%s", order_id)
         return None
 
-    candidates = await _prioritize_candidates(db, order_id, nearby)
+    nearby_ids = [rid for rid, _ in nearby]
+
+    # Pre-filter to riders with spare capacity in ONE batched query so full riders
+    # never burn FOR UPDATE + ROLLBACK round trips in the hot loop.
+    available_ids = set(
+        (
+            await db.execute(
+                select(Rider.id).where(Rider.id.in_(nearby_ids), Rider.load < Rider.capacity)
+            )
+        ).scalars().all()
+    )
+    if not available_ids:
+        logger.info("dispatch.all_riders_busy order_id=%s checked=%d", order_id, len(nearby_ids))
+        return None
+
+    available_nearby = [(rid, dist) for rid, dist in nearby if rid in available_ids]
+    candidates = await _prioritize_candidates(db, order_id, available_nearby)
 
     for rider_id, dist_km in candidates:
         try:
@@ -138,24 +155,25 @@ async def create_offer_for_order(
                 await db.rollback()
                 continue
 
-            expires_at = (
+            # Compute expires_at inline with Postgres clock_timestamp() and return row in 1 round trip.
+            offer_id = str(uuid4())
+            offer = (
                 await db.execute(
-                    text("SELECT clock_timestamp() + make_interval(secs => :ttl)"),
-                    {"ttl": float(ttl)},
+                    insert(Offer)
+                    .values(
+                        id=offer_id,
+                        order_id=order_id,
+                        rider_id=rider_id,
+                        status=OfferStatus.PENDING.value,
+                        expires_at=text("clock_timestamp() + make_interval(secs => :ttl)").bindparams(
+                            ttl=float(ttl)
+                        ),
+                        capacity_released=False,
+                    )
+                    .returning(Offer)
                 )
             ).scalar_one()
-
-            offer = Offer(
-                id=str(uuid4()),
-                order_id=order_id,
-                rider_id=rider_id,
-                status=OfferStatus.PENDING.value,
-                expires_at=expires_at,
-                capacity_released=False,
-            )
-            db.add(offer)
             await db.commit()
-            await db.refresh(offer)
             logger.info(
                 "offer.created order_id=%s offer_id=%s rider_id=%s dist_km=%.3f expires_at=%s",
                 order_id,
@@ -371,3 +389,91 @@ async def expire_one_offer(db: AsyncSession, offer_id: str, order_id: str) -> bo
         should_requeue,
     )
     return should_requeue
+
+
+async def expire_offers_batch(db: AsyncSession, limit: int = 100) -> tuple[int, list[str]]:
+    """Batch-expire up to `limit` timed-out PENDING offers in ONE transaction.
+
+    Maintains strict deadlock-free lock ordering:
+      1. orders (sorted by id)
+      2. offers (sorted by id)
+      3. riders (sorted by id)
+    Releases rider capacity exactly once per offer and returns (expired_count, requeue_order_ids).
+    """
+    candidates = (
+        await db.execute(
+            select(Offer.id, Offer.order_id, Offer.rider_id)
+            .where(
+                Offer.status == OfferStatus.PENDING.value,
+                Offer.expires_at <= text("clock_timestamp()"),
+            )
+            .order_by(Offer.expires_at.asc())
+            .limit(limit)
+        )
+    ).all()
+    if not candidates:
+        return 0, []
+
+    order_ids = sorted({row[1] for row in candidates})
+    offer_ids = sorted({row[0] for row in candidates})
+
+    # 1. Lock orders in deterministic sorted order
+    orders = (
+        await db.execute(
+            select(Order).where(Order.id.in_(order_ids)).order_by(Order.id.asc()).with_for_update()
+        )
+    ).scalars().all()
+    order_by_id = {o.id: o for o in orders}
+
+    # 2. Lock offers in deterministic sorted order
+    offers = (
+        await db.execute(
+            select(Offer)
+            .where(Offer.id.in_(offer_ids), Offer.status == OfferStatus.PENDING.value)
+            .order_by(Offer.id.asc())
+            .with_for_update()
+        )
+    ).scalars().all()
+    if not offers:
+        await db.rollback()
+        return 0, []
+
+    db_now = await _db_clock_now(db)
+    expired_offers = [o for o in offers if o.expires_at <= db_now]
+    if not expired_offers:
+        await db.rollback()
+        return 0, []
+
+    # 3. Lock riders in deterministic sorted order and release exact capacity counts once
+    release_counts: Counter[str] = Counter()
+    requeue_ids: list[str] = []
+    for offer in expired_offers:
+        offer.status = OfferStatus.EXPIRED.value
+        offer.responded_at = db_now
+        if not offer.capacity_released:
+            release_counts[offer.rider_id] += 1
+            offer.capacity_released = True
+        order = order_by_id.get(offer.order_id)
+        if order is not None and order.status == OrderStatus.READY.value and order.rider_id is None:
+            requeue_ids.append(offer.order_id)
+
+    if release_counts:
+        rider_ids = sorted(release_counts.keys())
+        riders = (
+            await db.execute(
+                select(Rider)
+                .where(Rider.id.in_(rider_ids))
+                .order_by(Rider.id.asc())
+                .with_for_update()
+            )
+        ).scalars().all()
+        for rider in riders:
+            dec = release_counts[rider.id]
+            rider.load = max(0, rider.load - dec)
+
+    expired_logs = [(o.order_id, o.id, o.rider_id) for o in expired_offers]
+    await db.commit()
+
+    for order_id, offer_id, rider_id in expired_logs:
+        logger.info("offer.expired order_id=%s offer_id=%s rider_id=%s batched=true", order_id, offer_id, rider_id)
+    return len(expired_offers), list(dict.fromkeys(requeue_ids))

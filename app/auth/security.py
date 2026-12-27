@@ -1,4 +1,5 @@
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import bcrypt
@@ -14,6 +15,14 @@ from app.core.db import get_db
 from app.core.errors import ForbiddenError, UnauthorizedError
 
 bearer_scheme = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class AuthActor:
+    """Lightweight JWT-authenticated principal (requires zero DB query)."""
+
+    id: str
+    role: str
 
 
 def hash_password(password: str) -> str:
@@ -53,6 +62,35 @@ def decode_access_token(token: str) -> dict:
         raise UnauthorizedError("Token has expired", code="TOKEN_EXPIRED") from exc
     except jwt.InvalidTokenError as exc:
         raise UnauthorizedError("Invalid authentication token", code="INVALID_TOKEN") from exc
+
+
+async def get_current_actor(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> AuthActor:
+    """Verify JWT signature/expiry without hitting PostgreSQL (used on hot polling/ping routes)."""
+    if credentials is None or credentials.scheme.lower() != "bearer":
+        raise UnauthorizedError("Missing Bearer authentication token", code="MISSING_TOKEN")
+
+    payload = decode_access_token(credentials.credentials)
+    user_id = payload.get("sub")
+    role = payload.get("role")
+    if not isinstance(user_id, str) or not user_id or not isinstance(role, str) or not role:
+        raise UnauthorizedError("Invalid token subject or role", code="INVALID_TOKEN")
+    return AuthActor(id=user_id, role=role)
+
+
+def require_actor_roles(*allowed_roles: UserRole | str) -> Callable:
+    allowed = {r.value if isinstance(r, UserRole) else r for r in allowed_roles}
+
+    async def dependency(actor: AuthActor = Depends(get_current_actor)) -> AuthActor:
+        if actor.role not in allowed:
+            raise ForbiddenError(
+                f"Role '{actor.role}' is not allowed to perform this action",
+                code="FORBIDDEN_ROLE",
+            )
+        return actor
+
+    return dependency
 
 
 async def get_current_user(
