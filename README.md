@@ -2,7 +2,7 @@
 
 Production-style backend for **Tomato** (50,000 orders/day in one city): order state machine with idempotency, Redis GEO rider tracking, concurrency-safe async dispatch worker + 1s sweeper, live SSE tracking with dynamic haversine ETA, HMAC-SHA256 payment webhooks, and grounded AI support.
 
-OpenAPI Swagger UI is available at **`/docs`**.
+OpenAPI Swagger UI is available at **`/docs`**. Detailed system diagram, ER data model, dispatch sequence, and trade-offs are documented in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ---
 
@@ -209,6 +209,36 @@ python scripts/simulator.py --base-url http://127.0.0.1:8000 --riders 100 --orde
 
 ---
 
+## Demo Logins (Live App — Non-Admin Only)
+
+Public demo accounts created and verified on `https://tomato-api-dxfy.onrender.com` via `POST /api/auth/register` and `POST /api/auth/login` (no admin account or secret is published here):
+
+| Role | Email | Password | Actor ID |
+| :--- | :--- | :--- | :--- |
+| `customer` | `demo.customer@tomato.local` | `DemoCustomer!2026` | `65f3a26a-fb3e-460f-8126-e3bea70dcadd` |
+| `restaurant` | `demo.restaurant@tomato.local` | `DemoRestaurant!2026` | `fc1cbfee-6451-4430-a9b5-755415d81b91` |
+| `rider` | `demo.rider@tomato.local` | `DemoRider!2026` | `befaabfe-9885-4e18-8f8e-4be681f9c8df` |
+
+---
+
+## Feature Status
+
+| Area | Status | Notes |
+| :--- | :---: | :--- |
+| M1 Auth, RBAC (4 roles incl. admin), error format | **Working** | JWT auth, bcrypt (`to_thread`), public admin registration blocked (`403`), consistent `{"error":{"code","message","details"}}` |
+| M2 Order state machine & idempotency | **Working** | Row-locked transitions, server-computed `total`, `Idempotency-Key` race-safe (20 parallel creates → 1 order) |
+| M3 Rider locations & 60s offline | **Working** | Redis `GEOADD` + `last_seen` + `ZMSCORE`, zero Postgres queries per ping, 65s silent rider excluded live |
+| M4 Async dispatch & race safety | **Working** | Redis queue + `dispatch:queued` dedup + priority + cooldown, concurrent workers, 1s batched sweeper, partial unique index, strict `order → offer → rider` locks |
+| M5 Live SSE tracking & ETA | **Working** | Redis pub/sub, snapshot on connect, 15s heartbeat, haversine ETA incl. pickup leg, zero DB conn held open |
+| M6 Signed payment webhook | **Working** | Raw-body HMAC-SHA256, constant-time compare, 5-min tolerance, exact amount check, replay-safe `payment_events` PK |
+| M7 AI support (`POST /api/support/ask`) | **Fallback active** | Grounded & user-scoped tools verified live (`order_status`, `delay_reason`, zero cross-customer leak). Default `LLM_MODEL` updated to `gemini-2.5-flash-lite`; live Render currently still returns `used_llm=false` until `LLM_MODEL` env var is updated in Render Dashboard |
+| G1 Dispatch race integration tests | **Working** | `tests/test_dispatch_races.py` (10/10) + full suite `36 passed` against live Neon Postgres & Upstash Redis |
+| G2 Load simulator | **Working** | `scripts/simulator.py` (100 moving riders, 300 orders / 120s); clean-DB Free-tier run hit `0` errors / `0` 502s / `0` double assigns / `0` capacity violations (`110/300` dispatched & delivered inside 180s due to `0.1 vCPU` Free-tier latency) |
+| Bonus: Rate limiting | **Working** | Redis Lua fixed-window (`app/core/rate_limit.py`), keyed by JWT `sub` / IP, exempts `/health`, `/docs`, `/api/eval/*`, `/api/payments/webhook` |
+| Bonus: 2-order batching / Surge pricing | **Not implemented** | Deferred intentionally after core correctness and rate limiting |
+
+---
+
 ## Measured Results (Real Services, No Mocks)
 
 ### Automated Test Suite (Neon PostgreSQL 18.7 + Upstash Redis)
@@ -241,5 +271,12 @@ Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one k
 | Clean DB (`6e92ae3`) | `229` | `123` | `118` | **`0`** | **`0`** | `1,862` | `71.3s` | Empty `tomato-db`; `118/123` (95.9%) delivered |
 | **Clean DB + Rate Limit (`f259706`)** | **`300 / 300`** | **`110`** | **`110`** | **`0`** | **`0`** | **`0`** | **`25.1s`** | **`0` errors, `0` 502s, `0` 429s, `100%` of assigned delivered** |
 
-> **Hardware note:** On Render's Free plan (`0.1 vCPU` web service and `0.1 vCPU` Postgres), `location_ping` (which performs **0 Postgres queries**) jumps from `~14ms` server time when idle to **`4.7s` p50** under 100-rider load, and Redis-heavy `mark_ready` clusters tightly around **`12.6s` p50** with `59` edge `502`s. For evaluation load testing (300 orders / 2 min, near-zero unassigned, zero 502s), reset test tables/Redis between runs and upgrade `tomato-api` + `tomato-db` from **Free (`0.1 vCPU`)** to **Starter (`0.5+ vCPU`)**.
+> **Hardware note:** On Render's Free plan (`0.1 vCPU` web service and `0.1 vCPU` Postgres), `location_ping` (0 Postgres queries) averages `4.6s` (`4,266ms` p50) and `mark_ready` averages `8.2s` (`8,578ms` p50) under 100-rider concurrent load, which limits throughput to ~110 dispatched & delivered orders within the 180s sim window even with **0 HTTP errors** and **0 `502`s**. Upgrading `tomato-api` and `tomato-db` to **Starter (`0.5+ vCPU`)** removes this hardware ceiling.
+
+---
+
+## AI Usage Log
+
+- **How AI coding tools were used:** The application code (`app/`), Alembic migrations (`alembic/versions/`), automated tests (`tests/`), load simulator (`scripts/simulator.py`), Render blueprint (`render.yaml`), and documentation (`README.md`, `ARCHITECTURE.md`) were written and iteratively debugged with AI coding assistance (Antigravity).
+- **What I did:** Defined requirements and phase-by-phase constraints (single Render web service, hosted Postgres/Redis with no mocks, strict dispatch lock ordering and contract shapes), created and configured the public GitHub repository, provisioned Neon, Upstash, and Render services and environment variables/secrets (`DATABASE_URL`, `REDIS_URL`, `LLM_API_KEY`, `PAYMENT_WEBHOOK_SECRET`), managed credential rotation and database resets, reviewed reports and live load results, and verified deliverables before submission.
 
