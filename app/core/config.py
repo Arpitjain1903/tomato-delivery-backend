@@ -92,7 +92,7 @@ class Settings(BaseSettings):
     avg_speed_kmh: float = 25.0
 
     # AI Support
-    llm_model: str = "gemini-2.0-flash"
+    llm_model: str = "gemini-2.5-flash-lite"
     llm_api_key: str = Field(default="")
 
     # Bonus: Redis-backed rate limiting (exempts health, docs, eval, webhooks)

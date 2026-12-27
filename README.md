@@ -99,7 +99,7 @@ Use [render.yaml](render.yaml) via **Render Dashboard → New → Blueprint** (c
 | `DISPATCH_OFFER_TTL_SECONDS` | `30` | Offer acceptance timeout measured via DB `clock_timestamp()` |
 | `DISPATCH_SWEEPER_INTERVAL_SECONDS` | `1.0` | Interval between sweeper runs |
 | `AVG_SPEED_KMH` | `25.0` | Speed used for haversine ETA calculations |
-| `LLM_MODEL` | `gemini-2.0-flash` | Gemini model name for `/api/support/ask` |
+| `LLM_MODEL` | `gemini-2.5-flash-lite` | Gemini model name for `/api/support/ask` |
 | `LLM_API_KEY` | `""` | Gemini API key (optional; factual fallback used if empty/failing) |
 | `RATE_LIMIT_ENABLED` | `true` | Enables Redis-backed rate limiting (bonus) |
 | `RATE_LIMIT_PER_USER_PER_MIN` | `600` | Per-actor (`JWT sub`) limit for general API routes |

@@ -146,17 +146,30 @@ async def answer_support_question(
                 for _ in range(3):
                     resp = await client.post(
                         url,
-                        params={"key": settings.llm_api_key},
+                        headers={"x-goog-api-key": settings.llm_api_key},
                         json={
                             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
                             "tools": GEMINI_TOOL_DECLARATIONS,
                             "contents": contents,
                         },
                     )
-                    resp.raise_for_status()
+                    if resp.status_code >= 400:
+                        err_msg = ""
+                        try:
+                            err_msg = str(resp.json().get("error", {}).get("message", ""))[:240]
+                        except Exception:
+                            err_msg = resp.text[:240]
+                        logger.warning(
+                            "support.llm.fallback model=%s status=%d message=%s",
+                            settings.llm_model,
+                            resp.status_code,
+                            err_msg,
+                        )
+                        break
                     data = resp.json()
                     candidates = data.get("candidates") or []
                     if not candidates:
+                        logger.warning("support.llm.fallback model=%s reason=no_candidates", settings.llm_model)
                         break
                     model_content = candidates[0].get("content") or {}
                     parts = model_content.get("parts") or []
@@ -185,7 +198,11 @@ async def answer_support_question(
                         )
                     contents.append({"role": "user", "parts": response_parts})
         except Exception as exc:
-            logger.warning("support.llm.fallback error=%s", type(exc).__name__)
+            logger.warning(
+                "support.llm.fallback model=%s error=%s",
+                settings.llm_model,
+                type(exc).__name__,
+            )
 
     if not answer_text:
         answer_text = _build_factual_fallback(order_info, delay_info)
