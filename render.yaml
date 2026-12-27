@@ -51,6 +51,14 @@ services:
         value: "8"
       - key: DB_MAX_OVERFLOW
         value: "7"
+      - key: RATE_LIMIT_ENABLED
+        value: "true"
+      - key: RATE_LIMIT_PER_USER_PER_MIN
+        value: "600"
+      - key: RATE_LIMIT_SUPPORT_PER_MIN
+        value: "30"
+      - key: RATE_LIMIT_AUTH_PER_MIN
+        value: "60"
       - key: EVAL_ENABLED
         value: "true"
       - key: PAYMENT_WEBHOOK_SECRET

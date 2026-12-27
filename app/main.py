@@ -3,7 +3,7 @@ import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Callable, Coroutine, Any
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
@@ -11,6 +11,7 @@ from app.auth.router import router as auth_router
 from app.core.config import settings
 from app.core.db import check_db_health, dispose_db
 from app.core.errors import register_exception_handlers
+from app.core.rate_limit import enforce_rate_limit
 from app.core.redis import check_redis_health, close_redis, init_redis
 from app.dispatch.queue import enqueue_order_for_dispatch
 from app.dispatch.router import router as dispatch_router
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
         docs_url="/docs",
         redoc_url="/redoc",
         openapi_url="/openapi.json",
+        dependencies=[Depends(enforce_rate_limit)],
         lifespan=lifespan,
     )
 

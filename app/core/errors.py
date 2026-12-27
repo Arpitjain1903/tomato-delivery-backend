@@ -69,6 +69,18 @@ class UnprocessableError(AppError):
         super().__init__(code=code, message=message, status_code=422, details=details)
 
 
+class RateLimitedError(AppError):
+    def __init__(
+        self,
+        message: str = "Too many requests",
+        code: str = "RATE_LIMITED",
+        details: Any = None,
+        retry_after: int | None = None,
+    ) -> None:
+        super().__init__(code=code, message=message, status_code=429, details=details)
+        self.retry_after = retry_after
+
+
 class ServiceUnavailableError(AppError):
     def __init__(
         self,
@@ -101,12 +113,15 @@ def error_response(
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def handle_app_error(_request: Request, exc: AppError) -> JSONResponse:
-        return error_response(
+        resp = error_response(
             status_code=exc.status_code,
             code=exc.code,
             message=exc.message,
             details=exc.details,
         )
+        if isinstance(exc, RateLimitedError) and exc.retry_after is not None:
+            resp.headers["Retry-After"] = str(exc.retry_after)
+        return resp
 
     @app.exception_handler(StarletteHTTPException)
     async def handle_http_exception(_request: Request, exc: StarletteHTTPException) -> JSONResponse:

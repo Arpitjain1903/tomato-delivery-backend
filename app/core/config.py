@@ -95,6 +95,12 @@ class Settings(BaseSettings):
     llm_model: str = "gemini-2.0-flash"
     llm_api_key: str = Field(default="")
 
+    # Bonus: Redis-backed rate limiting (exempts health, docs, eval, webhooks)
+    rate_limit_enabled: bool = True
+    rate_limit_per_user_per_min: int = 600
+    rate_limit_support_per_min: int = 30
+    rate_limit_auth_per_min: int = 60
+
     @property
     def async_database_url(self) -> str:
         return normalize_async_database_url(self.database_url)
