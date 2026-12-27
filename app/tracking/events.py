@@ -102,17 +102,6 @@ async def publish_order_status_event(redis: Redis, order: Order) -> None:
     rest_lat = float(meta["restaurant_lat"]) if meta.get("restaurant_lat") else order.drop_lat
     rest_lng = float(meta["restaurant_lng"]) if meta.get("restaurant_lng") else order.drop_lng
 
-    await cache_order_tracking_meta(
-        redis=redis,
-        order_id=order.id,
-        status=order.status,
-        restaurant_lat=rest_lat,
-        restaurant_lng=rest_lng,
-        drop_lat=order.drop_lat,
-        drop_lng=order.drop_lng,
-        rider_id=order.rider_id,
-    )
-
     rider_loc = await get_rider_location(redis, order.rider_id) if order.rider_id else None
     payload = await build_tracking_payload(
         order_id=order.id,
@@ -124,7 +113,29 @@ async def publish_order_status_event(redis: Redis, order: Order) -> None:
         drop_lat=order.drop_lat,
         drop_lng=order.drop_lng,
     )
-    await redis.publish(track_channel(order.id), json.dumps(payload, separators=(",", ":")))
+
+    # Batch metadata update + pub/sub publish into a single Redis pipeline.
+    meta_k = order_meta_key(order.id)
+    mapping: dict[str, str] = {
+        "order_id": order.id,
+        "status": order.status,
+        "restaurant_lat": str(rest_lat),
+        "restaurant_lng": str(rest_lng),
+        "drop_lat": str(order.drop_lat),
+        "drop_lng": str(order.drop_lng),
+        "rider_id": order.rider_id or "",
+    }
+    async with redis.pipeline(transaction=False) as pipe:
+        pipe.hset(meta_k, mapping=mapping)
+        pipe.expire(meta_k, ORDER_META_TTL_SECONDS)
+        if order.rider_id:
+            if order.status in {OrderStatus.DELIVERED.value, OrderStatus.CANCELLED.value}:
+                pipe.srem(rider_active_orders_key(order.rider_id), order.id)
+            else:
+                pipe.sadd(rider_active_orders_key(order.rider_id), order.id)
+                pipe.expire(rider_active_orders_key(order.rider_id), ORDER_META_TTL_SECONDS)
+        pipe.publish(track_channel(order.id), json.dumps(payload, separators=(",", ":")))
+        await pipe.execute()
 
 
 async def publish_rider_location_event(

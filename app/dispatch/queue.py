@@ -8,6 +8,19 @@ logger = logging.getLogger(__name__)
 DISPATCH_QUEUE_KEY = "dispatch:queue"
 DISPATCH_QUEUED_KEY = "dispatch:queued"
 
+# Atomic dedup + push in a single Redis round trip (priority=1 pushes right/front for BRPOP).
+_ENQUEUE_LUA = """
+if redis.call('SADD', KEYS[1], ARGV[1]) == 1 then
+    if ARGV[2] == '1' then
+        redis.call('RPUSH', KEYS[2], ARGV[1])
+    else
+        redis.call('LPUSH', KEYS[2], ARGV[1])
+    end
+    return 1
+end
+return 0
+"""
+
 
 def cooldown_key(order_id: str) -> str:
     return f"dispatch:cooldown:{order_id}"
@@ -40,12 +53,15 @@ async def enqueue_order_for_dispatch(
     and newly-expired retries are never starved behind old stuck orders.
     Always called AFTER DB commit.
     """
-    added = await redis.sadd(DISPATCH_QUEUED_KEY, order_id)
+    added = await redis.eval(
+        _ENQUEUE_LUA,
+        2,
+        DISPATCH_QUEUED_KEY,
+        DISPATCH_QUEUE_KEY,
+        order_id,
+        "1" if priority else "0",
+    )
     if added:
-        if priority:
-            await redis.rpush(DISPATCH_QUEUE_KEY, order_id)
-        else:
-            await redis.lpush(DISPATCH_QUEUE_KEY, order_id)
         logger.info("dispatch.queued order_id=%s priority=%s", order_id, priority)
         return True
     return False

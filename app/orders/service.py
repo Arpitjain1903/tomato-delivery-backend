@@ -195,12 +195,15 @@ async def update_order_status(
     target_status: OrderStatus,
     actor: User,
 ) -> OrderResponse:
-    # Lock order row first to prevent concurrent illegal transitions and deadlocks.
-    order = (
-        await db.execute(select(Order).where(Order.id == order_id).with_for_update())
-    ).scalar_one_or_none()
-    if order is None:
+    # Lock order row and read Postgres clock_timestamp() in ONE round trip.
+    row = (
+        await db.execute(
+            select(Order, text("clock_timestamp()")).where(Order.id == order_id).with_for_update()
+        )
+    ).first()
+    if row is None:
         raise NotFoundError("Order not found", code="ORDER_NOT_FOUND")
+    order, db_now = row
 
     validate_order_transition(
         order=order,
@@ -209,7 +212,6 @@ async def update_order_status(
         actor_role=actor.role,
     )
 
-    db_now = (await db.execute(text("SELECT clock_timestamp()"))).scalar_one()
     order.status = target_status.value
     order.updated_at = db_now
     if target_status == OrderStatus.ACCEPTED:

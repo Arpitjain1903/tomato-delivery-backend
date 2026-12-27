@@ -254,14 +254,20 @@ async def run_simulation(
                     errors.append(f"webhook:{w_res.status_code}")
                     return
 
-                await client.post(
+                acc_r = await client.post(
                     f"/api/orders/{oid}/status", headers=r_headers, json={"status": "ACCEPTED"}
                 )
+                status_codes[acc_r.status_code] += 1
+                if acc_r.status_code != 200:
+                    errors.append(f"accept_order:{acc_r.status_code}")
+                    return
+
                 t2 = time.monotonic()
                 ready_res = await client.post(
                     f"/api/orders/{oid}/status", headers=r_headers, json={"status": "READY"}
                 )
                 lat_ready.append((time.monotonic() - t2) * 1000.0)
+                status_codes[ready_res.status_code] += 1
                 if ready_res.status_code == 200:
                     ready_at_by_order[oid] = time.monotonic()
                 else:
