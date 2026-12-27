@@ -99,7 +99,7 @@ Use [render.yaml](render.yaml) via **Render Dashboard → New → Blueprint** (c
 | `DISPATCH_OFFER_TTL_SECONDS` | `30` | Offer acceptance timeout measured via DB `clock_timestamp()` |
 | `DISPATCH_SWEEPER_INTERVAL_SECONDS` | `1.0` | Interval between sweeper runs |
 | `AVG_SPEED_KMH` | `25.0` | Speed used for haversine ETA calculations |
-| `LLM_MODEL` | `gemini-2.5-flash-lite` | Gemini model name for `/api/support/ask` |
+| `LLM_MODEL` | `gemini-3.5-flash-lite` | Gemini model name for `/api/support/ask` |
 | `LLM_API_KEY` | `""` | Gemini API key (optional; factual fallback used if empty/failing) |
 | `RATE_LIMIT_ENABLED` | `true` | Enables Redis-backed rate limiting (bonus) |
 | `RATE_LIMIT_PER_USER_PER_MIN` | `600` | Per-actor (`JWT sub`) limit for general API routes |
@@ -231,7 +231,7 @@ Public demo accounts created and verified on `https://tomato-api-dxfy.onrender.c
 | M4 Async dispatch & race safety | **Working** | Redis queue + `dispatch:queued` dedup + priority + cooldown, concurrent workers, 1s batched sweeper, partial unique index, strict `order → offer → rider` locks |
 | M5 Live SSE tracking & ETA | **Working** | Redis pub/sub, snapshot on connect, 15s heartbeat, haversine ETA incl. pickup leg, zero DB conn held open |
 | M6 Signed payment webhook | **Working** | Raw-body HMAC-SHA256, constant-time compare, 5-min tolerance, exact amount check, replay-safe `payment_events` PK |
-| M7 AI support (`POST /api/support/ask`) | **Fallback active** | Grounded & user-scoped tools verified live (`order_status`, `delay_reason`, zero cross-customer leak). Default `LLM_MODEL` updated to `gemini-2.5-flash-lite`; live Render currently still returns `used_llm=false` until `LLM_MODEL` env var is updated in Render Dashboard |
+| M7 AI support (`POST /api/support/ask`) | **Working** | Verified live with **`gemini-3.5-flash-lite`** returning **`used_llm: true`**, multi-tool calls (`get_order_status`, `classify_delay_reason`), `order_status=PLACED`, `delay_reason=PAYMENT_DELAY` in `1.6s` (and `list_my_recent_orders` refusing when no order exists). Model `parts` (including `thoughtSignature`) are passed back unchanged; factual fallback remains if the LLM fails or key is unset |
 | G1 Dispatch race integration tests | **Working** | `tests/test_dispatch_races.py` (10/10) + full suite `36 passed` against live Neon Postgres & Upstash Redis |
 | G2 Load simulator | **Working** | `scripts/simulator.py` (100 moving riders, 300 orders / 120s); clean-DB Free-tier run hit `0` errors / `0` 502s / `0` double assigns / `0` capacity violations (`110/300` dispatched & delivered inside 180s due to `0.1 vCPU` Free-tier latency) |
 | Bonus: Rate limiting | **Working** | Redis Lua fixed-window (`app/core/rate_limit.py`), keyed by JWT `sub` / IP, exempts `/health`, `/docs`, `/api/eval/*`, `/api/payments/webhook` |
@@ -255,7 +255,7 @@ Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one k
 - `POST /api/payments/webhook` → forged `401`, old `401`, wrong amount `400`, valid `200`, replay `200 (duplicate=true)`
 - **Isolated `READY → offer → accept`:** `900ms` total (incl. 3 India→Singapore HTTP round trips)
 - `GET /api/orders/:id/track` (SSE) → other customer `403`, owner received `event: snapshot` and live `event: update` after rider GPS ping
-- `M7 AI Support` → grounded status/ETA/delay classification (`PICKUP_PENDING`), zero cross-customer leak (`used_llm=False` fallback until `LLM_API_KEY` is set on Render)
+- `M7 AI Support` → **live Gemini tool calling verified** (`gemini-3.5-flash-lite`, **`used_llm: true`**, `1,622ms` with `get_order_status` + `classify_delay_reason` returning grounded `PLACED` / `PAYMENT_DELAY` answer; `2,349ms` with no-order `list_my_recent_orders` refusal); factual fallback remains if key is missing/call fails
 - `M3 Silent rider (>60s)` → excluded from offers (`[]`) after 65s silent
 - `M4 Dispatch` → offer created in `729ms`, real 30s timeout moved offer to next rider, late accept rejected (`409`), winner repeat accept `200`
 - `Bonus Rate Limiting` → `X-RateLimit-Limit: 600` active on `GET /api/auth/me`; `0` `429`s during full 100-rider/300-order simulator
