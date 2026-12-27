@@ -101,6 +101,10 @@ Use [render.yaml](render.yaml) via **Render Dashboard → New → Blueprint** (c
 | `AVG_SPEED_KMH` | `25.0` | Speed used for haversine ETA calculations |
 | `LLM_MODEL` | `gemini-2.0-flash` | Gemini model name for `/api/support/ask` |
 | `LLM_API_KEY` | `""` | Gemini API key (optional; factual fallback used if empty/failing) |
+| `RATE_LIMIT_ENABLED` | `true` | Enables Redis-backed rate limiting (bonus) |
+| `RATE_LIMIT_PER_USER_PER_MIN` | `600` | Per-actor (`JWT sub`) limit for general API routes |
+| `RATE_LIMIT_SUPPORT_PER_MIN` | `30` | Per-actor limit for `/api/support/ask` |
+| `RATE_LIMIT_AUTH_PER_MIN` | `60` | Per-IP limit for `/api/auth/login` and `/api/auth/register` |
 
 ---
 
@@ -209,9 +213,9 @@ python scripts/simulator.py --base-url http://127.0.0.1:8000 --riders 100 --orde
 
 ### Automated Test Suite (Neon PostgreSQL 18.7 + Upstash Redis)
 ```text
-======================= 35 passed in 281.40s (0:04:41) ========================
+======================= 36 passed in 286.13s (0:04:46) ========================
 ```
-Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one key), order state machine & cancellation rules, Redis GEO + 60s silent rider exclusion, dispatch races (3× 20 parallel accepts, 2× 10 `READY` orders vs capacity 6, expired accept, sweeper handover + dedup, exact-once release on cancel & delivery), SSE tracking + haversine ETA + zero held DB connection, HMAC-SHA256 webhook verification (forged/old/wrong amount/replayed), and grounded AI support.
+Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one key), order state machine & cancellation rules, Redis GEO + 60s silent rider exclusion, dispatch races (3× 20 parallel accepts, 2× 10 `READY` orders vs capacity 6, expired accept, sweeper handover + dedup, exact-once release on cancel & delivery), SSE tracking + haversine ETA + zero held DB connection, HMAC-SHA256 webhook verification (forged/old/wrong amount/replayed), grounded AI support, and Redis-backed rate limiting (bonus — exempts `/health`, `/docs`, `/api/eval/*`, `/api/payments/webhook`).
 
 ### Live Render Deployment Verification (`https://tomato-api-dxfy.onrender.com`, Free Plan)
 - `GET /health` → `200 {"status":"ok","checks":{"database":{"ok":true},"redis":{"ok":true}}}` (`271ms` warm incl. ~190ms India→Singapore RTT)
@@ -221,7 +225,10 @@ Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one k
 - `POST /api/payments/webhook` → forged `401`, old `401`, wrong amount `400`, valid `200`, replay `200 (duplicate=true)`
 - **Isolated `READY → offer → accept`:** `900ms` total (incl. 3 India→Singapore HTTP round trips)
 - `GET /api/orders/:id/track` (SSE) → other customer `403`, owner received `event: snapshot` and live `event: update` after rider GPS ping
-- `POST /api/support/ask` → grounded real status/ETA/delay classification (`PICKUP_PENDING`), zero cross-customer leak
+- `M7 AI Support` → grounded status/ETA/delay classification (`PICKUP_PENDING`), zero cross-customer leak (`used_llm=False` fallback until `LLM_API_KEY` is set on Render)
+- `M3 Silent rider (>60s)` → excluded from offers (`[]`) after 65s silent
+- `M4 Dispatch` → offer created in `729ms`, real 30s timeout moved offer to next rider, late accept rejected (`409`), winner repeat accept `200`
+- `Bonus Rate Limiting` → `X-RateLimit-Limit: 600` active on `GET /api/auth/me`; `0` `429`s during full 100-rider/300-order simulator
 
 ### Live Simulator Runs (100 moving riders, 300 orders / 120s, Render Free `0.1 vCPU`)
 
@@ -230,7 +237,9 @@ Covers auth/RBAC, eval actors, idempotency (incl. 20 parallel creates with one k
 | Baseline (serial worker, no dedup) | `298` | `26` | — | **`0`** | **`0`** | some | `100s` | Serial worker + duplicate queue storm |
 | After `0bfd4bd` (concurrent + dedup) | `205` | `0` | `0` | **`0`** | **`0`** | `1,656` | N/A | Starved behind leftover `READY` orders + 30-conn pool > Free Postgres |
 | After `c2e663d` (cooldown + priority) | `286` | `197` | `189` | **`0`** | **`0`** | `107` | **`26.3s`** | Free-tier sizing (`4` workers, pool `8+7`) |
-| After `12b12ad` (Lua + pipeline) | `297` | `71` | `70` | **`0`** | **`0`** | **`59`** | `31.9s` | `order_create` p50 `1,484ms`, `webhook` p50 `1,485ms`, `offer_poll` p50 `984ms`, `location_ping` p50 `4,719ms`, `mark_ready` p50 `12,578ms`; leftover Delhi `READY` orders from prior runs also competed for the same riders' slots |
+| After `12b12ad` (Lua + pipeline) | `297` | `71` | `70` | **`0`** | **`0`** | **`59`** | `31.9s` | `order_create` p50 `1,484ms`, `webhook` p50 `1,485ms`, `offer_poll` p50 `984ms`, `location_ping` p50 `4,719ms`, `mark_ready` p50 `12,578ms`; leftover Delhi `READY` orders competed for slots |
+| Clean DB (`6e92ae3`) | `229` | `123` | `118` | **`0`** | **`0`** | `1,862` | `71.3s` | Empty `tomato-db`; `118/123` (95.9%) delivered |
+| **Clean DB + Rate Limit (`f259706`)** | **`300 / 300`** | **`110`** | **`110`** | **`0`** | **`0`** | **`0`** | **`25.1s`** | **`0` errors, `0` 502s, `0` 429s, `100%` of assigned delivered** |
 
 > **Hardware note:** On Render's Free plan (`0.1 vCPU` web service and `0.1 vCPU` Postgres), `location_ping` (which performs **0 Postgres queries**) jumps from `~14ms` server time when idle to **`4.7s` p50** under 100-rider load, and Redis-heavy `mark_ready` clusters tightly around **`12.6s` p50** with `59` edge `502`s. For evaluation load testing (300 orders / 2 min, near-zero unassigned, zero 502s), reset test tables/Redis between runs and upgrade `tomato-api` + `tomato-db` from **Free (`0.1 vCPU`)** to **Starter (`0.5+ vCPU`)**.
 
